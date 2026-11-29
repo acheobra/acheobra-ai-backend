@@ -1902,14 +1902,21 @@ app.post('/ia/voz/sessao', async (req, res) => {
       20000
     );
 
-    const clientSecret = textoSeguro(data?.client_secret?.value, 2000);
-    const expiresAt = Number(data?.client_secret?.expires_at || 0);
+    // A API atual retorna o segredo efêmero em `value` na raiz da resposta.
+    // Mantemos também a leitura do formato aninhado como fallback de compatibilidade.
+    const clientSecret = textoSeguro(
+      data?.value || data?.client_secret?.value,
+      2000
+    );
+    const expiresAt = Number(
+      data?.expires_at || data?.client_secret?.expires_at || 0
+    );
     const sessionId = textoSeguro(data?.session?.id || data?.id, 200);
 
     if (!clientSecret) {
       logErro(
         'jisa_voz_token_resposta_invalida',
-        new Error('A OpenAI não retornou client_secret.value.'),
+        new Error('A OpenAI não retornou o campo value do segredo efêmero.'),
         { usuarioId: usuario.id }
       );
 
