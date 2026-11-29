@@ -32,6 +32,7 @@
 
 import express from 'express';
 import dns from 'node:dns';
+import { createHash } from 'node:crypto';
 
 // Render/Node pode resolver hosts por IPv6 primeiro. Em algumas instâncias
 // isso causa `fetch failed` mesmo com a URL correta. Priorizamos IPv4,
@@ -53,6 +54,18 @@ app.use(express.urlencoded({ extended: true, limit: '30mb' }));
 const PORT = Number(process.env.PORT || 10000);
 
 const OPENAI_API_KEY = String(process.env.OPENAI_API_KEY || '').trim();
+
+// Modelo exclusivo para conversas de voz em tempo real.
+// Pode ser alterado no Render sem modificar o aplicativo.
+const OPENAI_REALTIME_MODEL = String(
+  process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1'
+).trim();
+
+// Voz de saída da Jisa. A voz fica fixa no servidor para evitar que o
+// aplicativo envie configurações arbitrárias para a API.
+const OPENAI_REALTIME_VOICE = String(
+  process.env.OPENAI_REALTIME_VOICE || 'marin'
+).trim();
 
 // Supabase é usado somente no backend para autenticar o usuário,
 // descobrir o plano ativo e controlar a franquia mensal de imagens.
@@ -1792,8 +1805,169 @@ app.get('/health', (_req, res) => {
       modeloImagem: OPENAI_IMAGE_MODEL,
       qualidadeImagem: OPENAI_IMAGE_QUALITY,
       respostas: 'OpenAI Responses API',
+      vozEmTempoReal: Boolean(OPENAI_API_KEY),
+      modeloVoz: OPENAI_REALTIME_MODEL,
     },
   });
+});
+
+
+// ----------------------------------------------------------------
+// JISA - CRIAÇÃO DE SESSÃO DE VOZ EM TEMPO REAL
+// ----------------------------------------------------------------
+//
+// O Flutter chama este endpoint com o JWT do Supabase no Authorization.
+// O backend valida a sessão e cria uma credencial efêmera na OpenAI.
+// A chave principal OPENAI_API_KEY nunca é enviada ao aplicativo.
+//
+// Endpoint:
+//   POST /ia/voz/sessao
+//
+// Resposta:
+//   {
+//     "ok": true,
+//     "clientSecret": "...",  // temporário; usar somente para iniciar WebRTC
+//     "expiresAt": 1234567890,
+//     "sessionId": "...",
+//     "model": "gpt-realtime-2.1"
+//   }
+//
+// A conexão WebRTC e o tratamento dos eventos de áudio são feitos no Flutter.
+// Esta rota não altera os endpoints tradicionais de texto e imagem.
+
+function identificadorSegurancaOpenAI(usuarioId) {
+  // A OpenAI recebe um identificador pseudonimizado, nunca o ID bruto
+  // nem o e-mail do usuário.
+  return createHash('sha256')
+    .update(String(usuarioId || ''), 'utf8')
+    .digest('hex');
+}
+
+app.post('/ia/voz/sessao', async (req, res) => {
+  const inicio = Date.now();
+
+  // Credenciais efêmeras não devem ser armazenadas por proxies ou caches.
+  res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, private');
+  res.setHeader('Pragma', 'no-cache');
+  res.setHeader('Expires', '0');
+
+  try {
+    if (!OPENAI_API_KEY) {
+      return res.status(503).json({
+        ok: false,
+        codigo: 'OPENAI_NAO_CONFIGURADA',
+        erro: 'O serviço de voz da Jisa não está configurado no servidor.',
+      });
+    }
+
+    // Reutiliza a autenticação Supabase já existente no backend.
+    // Não exige consulta de plano nem altera a franquia de imagens.
+    const usuario = await autenticarUsuarioSupabase(req);
+
+    const sessionConfig = {
+      session: {
+        type: 'realtime',
+        model: OPENAI_REALTIME_MODEL,
+        instructions: [
+          INSTRUCAO_SISTEMA,
+          '',
+          'MODO DE CONVERSA POR VOZ:',
+          '- Converse naturalmente em português brasileiro.',
+          '- Use frases claras e naturais, adequadas para serem faladas em voz alta.',
+          '- Seja objetiva, mas preserve as informações técnicas importantes.',
+          '- Responda por áudio e mantenha o foco em construção civil.',
+          '- Aguarde o usuário terminar de falar antes de responder.',
+          '- Se o usuário começar a falar enquanto você responde, interrompa sua fala e escute.',
+        ].join('\n'),
+        audio: {
+          output: {
+            voice: OPENAI_REALTIME_VOICE,
+          },
+        },
+      },
+    };
+
+    const safetyIdentifier = identificadorSegurancaOpenAI(usuario.id);
+
+    const { data } = await fetchJson(
+      'https://api.openai.com/v1/realtime/client_secrets',
+      {
+        method: 'POST',
+        headers: {
+          ...headersOpenAI(),
+          'OpenAI-Safety-Identifier': safetyIdentifier,
+        },
+        body: JSON.stringify(sessionConfig),
+      },
+      20000
+    );
+
+    const clientSecret = textoSeguro(data?.client_secret?.value, 2000);
+    const expiresAt = Number(data?.client_secret?.expires_at || 0);
+    const sessionId = textoSeguro(data?.session?.id || data?.id, 200);
+
+    if (!clientSecret) {
+      logErro(
+        'jisa_voz_token_resposta_invalida',
+        new Error('A OpenAI não retornou client_secret.value.'),
+        { usuarioId: usuario.id }
+      );
+
+      return res.status(502).json({
+        ok: false,
+        codigo: 'RESPOSTA_VOZ_INVALIDA',
+        erro: 'Não foi possível iniciar a conversa por voz. Tente novamente.',
+      });
+    }
+
+    logInfo('jisa_voz_sessao_criada', {
+      usuarioId: usuario.id,
+      modelo: OPENAI_REALTIME_MODEL,
+      sessaoId: sessionId || undefined,
+      expiraEm: expiresAt || undefined,
+      duracaoMs: Date.now() - inicio,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      clientSecret,
+      expiresAt: expiresAt || null,
+      sessionId: sessionId || null,
+      model: OPENAI_REALTIME_MODEL,
+      voice: OPENAI_REALTIME_VOICE,
+    });
+  } catch (erro) {
+    logErro('jisa_voz_sessao_falhou', erro, {
+      duracaoMs: Date.now() - inicio,
+      statusExterno: Number(erro?.statusCode || 0) || undefined,
+      codigo: textoSeguro(erro?.codigo, 100) || undefined,
+    });
+
+    const status = Number(erro?.statusCode || 0);
+
+    if (status === 401) {
+      return res.status(401).json({
+        ok: false,
+        codigo: erro?.codigo || 'SESSAO_NAO_IDENTIFICADA',
+        erro: 'Sua sessão expirou. Entre novamente no Ache Obra.',
+      });
+    }
+
+    if (status === 503) {
+      return res.status(503).json({
+        ok: false,
+        codigo: erro?.codigo || 'SERVICO_INDISPONIVEL',
+        erro: 'O serviço de voz está temporariamente indisponível.',
+      });
+    }
+
+    // Não repassa detalhes internos nem conteúdo de credenciais da OpenAI.
+    return res.status(502).json({
+      ok: false,
+      codigo: 'FALHA_SESSAO_VOZ',
+      erro: 'Não foi possível preparar a conversa por voz. Tente novamente.',
+    });
+  }
 });
 
 // ----------------------------------------------------------------
