@@ -19,6 +19,7 @@
  *
  * Endpoints mantidos para compatibilidade com o Flutter:
  *   POST /ia/processar
+ *   POST /ia/voz/transcrever
  *   POST /ia/perguntar
  *   POST /ia/gerar-imagem
  *   GET  /health
@@ -1976,6 +1977,97 @@ app.post('/ia/voz/sessao', async (req, res) => {
       codigo: 'FALHA_SESSAO_VOZ',
       erro: 'Não foi possível preparar a conversa por voz. Tente novamente.',
     });
+  }
+});
+
+
+// ----------------------------------------------------------------
+// JISA - TRANSCRIÇÃO DE ÁUDIO PARA O CHAT DE TEXTO
+// ----------------------------------------------------------------
+// O Flutter envia WAV/PCM convertido em base64. O backend autentica
+// o usuário e mantém a chave principal da OpenAI somente no servidor.
+
+app.post('/ia/voz/transcrever', async (req, res) => {
+  const inicio = Date.now();
+  res.setHeader('Cache-Control', 'no-store, private');
+
+  try {
+    if (!OPENAI_API_KEY) {
+      return res.status(503).json({
+        ok: false,
+        erro: 'O serviço de áudio da Jisa não está configurado.',
+      });
+    }
+
+    const usuario = await autenticarUsuarioSupabase(req);
+    const audioBase64 = String(req.body?.audioBase64 || '').trim();
+
+    if (!audioBase64 || audioBase64.length > 24 * 1024 * 1024) {
+      return res.status(400).json({
+        ok: false,
+        erro: 'Áudio vazio ou maior que o limite permitido.',
+      });
+    }
+
+    // Aceita somente base64 simples. O cliente envia WAV mono PCM 16 kHz.
+    const audioBuffer = Buffer.from(audioBase64, 'base64');
+    if (audioBuffer.length < 44 || audioBuffer.length > 18 * 1024 * 1024) {
+      return res.status(400).json({
+        ok: false,
+        erro: 'O arquivo de áudio é inválido ou excede 18 MB.',
+      });
+    }
+
+    const assinatura = audioBuffer.subarray(0, 4).toString('ascii');
+    if (assinatura !== 'RIFF') {
+      return res.status(400).json({
+        ok: false,
+        erro: 'Formato de áudio inválido. Envie um arquivo WAV.',
+      });
+    }
+
+    const formulario = new FormData();
+    formulario.append(
+      'file',
+      new Blob([audioBuffer], { type: 'audio/wav' }),
+      'jisa-audio.wav'
+    );
+    formulario.append('model', 'gpt-4o-mini-transcribe');
+    formulario.append('language', 'pt');
+    formulario.append('response_format', 'json');
+
+    const { data } = await fetchJson(
+      'https://api.openai.com/v1/audio/transcriptions',
+      {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${OPENAI_API_KEY}`,
+        },
+        body: formulario,
+      },
+      90000
+    );
+
+    const transcricao = textoSeguro(data?.text, 12000);
+    if (!transcricao) {
+      return res.status(422).json({
+        ok: false,
+        erro: 'Não foi possível identificar fala no áudio enviado.',
+      });
+    }
+
+    logInfo('jisa_audio_transcrito', {
+      usuarioId: usuario.id,
+      caracteres: transcricao.length,
+      duracaoMs: Date.now() - inicio,
+    });
+
+    return res.status(200).json({
+      ok: true,
+      transcricao,
+    });
+  } catch (erro) {
+    return responderErroHttp(res, erro, 'jisa_audio_transcrever', inicio);
   }
 });
 
