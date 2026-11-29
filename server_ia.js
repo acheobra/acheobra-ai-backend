@@ -1882,7 +1882,7 @@ app.post('/ia/voz/sessao', async (req, res) => {
           '- Mantenha o foco exclusivamente em construção civil, respeitando as saudações e conversas sociais curtas.',
           '- Aguarde o usuário concluir o turno antes de responder.',
           '- Se o usuário começar a falar durante sua resposta, interrompa o áudio e escute.',
-        ].join('\\n'),
+        ].join('\n'),
         audio: {
           input: {
             noise_reduction: {
