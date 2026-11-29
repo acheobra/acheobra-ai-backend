@@ -1868,6 +1868,7 @@ app.post('/ia/voz/sessao', async (req, res) => {
       session: {
         type: 'realtime',
         model: OPENAI_REALTIME_MODEL,
+        output_modalities: ['audio'],
         instructions: [
           INSTRUCAO_SISTEMA,
           '',
@@ -1930,6 +1931,7 @@ app.post('/ia/voz/sessao', async (req, res) => {
     logInfo('jisa_voz_sessao_criada', {
       usuarioId: usuario.id,
       modelo: OPENAI_REALTIME_MODEL,
+      modalidadeSaida: 'audio',
       sessaoId: sessionId || undefined,
       expiraEm: expiresAt || undefined,
       duracaoMs: Date.now() - inicio,
