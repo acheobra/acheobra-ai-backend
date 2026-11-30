@@ -2013,11 +2013,34 @@ app.post('/ia/voz/sessao', async (req, res) => {
       duracaoMs: Date.now() - inicio,
     });
 
+    // Compatibilidade com clientes Flutter/Web em versões diferentes.
+    // O segredo efêmero é o mesmo em todos os campos; não é a chave principal.
+    // Mantemos camelCase e snake_case para evitar falha de leitura no frontend.
+    const sessaoPublica = {
+      id: sessionId || null,
+      type: 'realtime',
+      model: OPENAI_REALTIME_MODEL,
+    };
+
     return res.status(200).json({
       ok: true,
+
+      // Formato atual usado pelo app.
       clientSecret,
       expiresAt: expiresAt || null,
       sessionId: sessionId || null,
+      model: OPENAI_REALTIME_MODEL,
+
+      // Aliases de compatibilidade com implementações anteriores.
+      value: clientSecret,
+      client_secret: {
+        value: clientSecret,
+        expires_at: expiresAt || null,
+      },
+      expires_at: expiresAt || null,
+      session_id: sessionId || null,
+      session: sessaoPublica,
+
       // O modelo/voz/instruções já estão vinculados ao clientSecret.
       // O Flutter não deve reconstruir a URL com um segundo parâmetro model.
     });
