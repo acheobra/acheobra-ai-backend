@@ -58,6 +58,8 @@ const OPENAI_API_KEY = String(process.env.OPENAI_API_KEY || '').trim();
 
 // Modelo exclusivo para conversas de voz em tempo real.
 // Pode ser alterado no Render sem modificar o aplicativo.
+// O modelo é definido exclusivamente ao criar o client secret no backend.
+// O Flutter usa esse segredo no POST /v1/realtime/calls sem query ?model=.
 const OPENAI_REALTIME_MODEL = String(
   process.env.OPENAI_REALTIME_MODEL || 'gpt-realtime-2.1'
 ).trim();
@@ -2016,8 +2018,8 @@ app.post('/ia/voz/sessao', async (req, res) => {
       clientSecret,
       expiresAt: expiresAt || null,
       sessionId: sessionId || null,
-      model: OPENAI_REALTIME_MODEL,
-      voice: OPENAI_REALTIME_VOICE,
+      // O modelo/voz/instruções já estão vinculados ao clientSecret.
+      // O Flutter não deve reconstruir a URL com um segundo parâmetro model.
     });
   } catch (erro) {
     logErro('jisa_voz_sessao_falhou', erro, {
