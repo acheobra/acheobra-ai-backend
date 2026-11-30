@@ -659,6 +659,7 @@ async function fetchJson(url, opcoes = {}, timeoutMs = 60000) {
       );
       erro.statusCode = resposta.status;
       erro.responseData = dados;
+      erro.responseHeaders = Object.fromEntries(resposta.headers.entries());
       erro.urlExterna = urlLog;
       erro.metodoExterno = metodo;
       throw erro;
@@ -2003,19 +2004,41 @@ app.post('/ia/gerar-imagem', async (req, res) => {
 // ----------------------------------------------------------------
 
 function responderErroHttp(res, erro, evento, inicio) {
+  const statusOriginal = Number(erro?.statusCode || 0);
+  const dadosOpenAI = erro?.responseData?.error || erro?.responseData || {};
+  const codigoOpenAI = textoSeguro(
+    dadosOpenAI?.code || dadosOpenAI?.type || erro?.codigo,
+    160
+  );
+  const tipoOpenAI = textoSeguro(dadosOpenAI?.type, 160);
+  const mensagemOpenAI = textoSeguro(
+    dadosOpenAI?.message || erro?.message,
+    900
+  );
+  const requestIdOpenAI = textoSeguro(
+    erro?.responseHeaders?.['x-request-id'] ||
+    erro?.responseHeaders?.['request-id'],
+    200
+  );
+
+  // Diagnóstico sem registrar chave da API, conversa ou anexos.
   logErro(evento, erro, {
     duracaoMs: Date.now() - inicio,
+    statusHttpExterno: statusOriginal || undefined,
+    codigoOpenAI: codigoOpenAI || undefined,
+    tipoOpenAI: tipoOpenAI || undefined,
+    requestIdOpenAI: requestIdOpenAI || undefined,
+    urlExterna: textoSeguro(erro?.urlExterna, 300) || undefined,
+    mensagemExterna: mensagemOpenAI || undefined,
   });
 
   if (erro?.name === 'AbortError') {
     return res.status(504).json({
       ok: false,
-      erro:
-        'O serviço demorou mais que o esperado para responder. Tente novamente.',
+      codigo: 'TEMPO_LIMITE_EXCEDIDO',
+      erro: 'O serviço demorou mais que o esperado para responder. Tente novamente.',
     });
   }
-
-  const statusOriginal = Number(erro?.statusCode || 0);
 
   if (statusOriginal === 400 || statusOriginal === 413) {
     return res.status(statusOriginal).json({
@@ -2067,25 +2090,77 @@ function responderErroHttp(res, erro, evento, inicio) {
   }
 
   if (statusOriginal === 429) {
+    const diagnostico = `${codigoOpenAI} ${tipoOpenAI} ${mensagemOpenAI}`.toLowerCase();
+    const cotaInsuficiente =
+      diagnostico.includes('insufficient_quota') ||
+      diagnostico.includes('quota') ||
+      diagnostico.includes('billing') ||
+      diagnostico.includes('credit') ||
+      diagnostico.includes('exceeded your current');
+
+    if (cotaInsuficiente) {
+      return res.status(503).json({
+        ok: false,
+        codigo: 'OPENAI_CREDITO_OU_COTA_INSUFICIENTE',
+        erro:
+          'A API da Jisa atingiu o limite de créditos ou de uso da conta OpenAI. ' +
+          'Verifique o faturamento, o saldo e os limites do projeto no painel da OpenAI.',
+      });
+    }
+
     return res.status(429).json({
       ok: false,
+      codigo: 'OPENAI_RATE_LIMIT',
       erro:
-        'A Jisa está recebendo muitas solicitações neste momento. Aguarde um pouco e tente novamente.',
+        'A Jisa atingiu temporariamente o limite de solicitações da OpenAI. ' +
+        'Aguarde alguns instantes e tente novamente.',
     });
   }
 
-  if (statusOriginal === 401 || statusOriginal === 403) {
+  if (statusOriginal === 401) {
     return res.status(503).json({
       ok: false,
+      codigo: 'OPENAI_API_KEY_INVALIDA',
       erro:
-        'Há um problema interno de autenticação do serviço de inteligência artificial.',
+        'A autenticação do serviço de inteligência artificial falhou. ' +
+        'Verifique a chave OPENAI_API_KEY configurada no Render.',
+    });
+  }
+
+  if (statusOriginal === 404) {
+    return res.status(503).json({
+      ok: false,
+      codigo: 'OPENAI_MODELO_OU_RECURSO_NAO_ENCONTRADO',
+      erro:
+        'O modelo configurado para a Jisa não foi encontrado pela OpenAI. ' +
+        'Verifique OPENAI_MAIN_MODEL e as permissões do projeto.',
+    });
+  }
+
+  if (statusOriginal >= 500 && statusOriginal <= 599) {
+    return res.status(503).json({
+      ok: false,
+      codigo: 'PROVEDOR_IA_INDISPONIVEL',
+      erro: 'O serviço de inteligência artificial está temporariamente indisponível. Tente novamente.',
+    });
+  }
+
+  if (statusOriginal === 403) {
+    return res.status(503).json({
+      ok: false,
+      codigo: 'OPENAI_ACESSO_NEGADO',
+      erro:
+        'A OpenAI recusou o acesso do servidor. Verifique as permissões da chave, ' +
+        'do projeto e do modelo configurado.',
     });
   }
 
   return res.status(500).json({
     ok: false,
+    codigo: 'ERRO_INTERNO_JISA',
     erro:
-      'Ocorreu um problema interno ao processar a solicitação da Jisa.',
+      'Ocorreu um problema interno ao processar a solicitação da Jisa. ' +
+      'Consulte os logs do Render para identificar a causa.',
   });
 }
 
