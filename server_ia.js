@@ -377,6 +377,51 @@ function limitarRespostaJisa(texto) {
     .trim();
 }
 
+// Bloqueia pedidos que solicitem explicitamente mais de uma imagem
+// na mesma interação. A validação é local, antes da OpenAI e da reserva
+// de franquia, para não consumir chamadas nem créditos indevidamente.
+const RESPOSTA_LIMITE_IMAGENS_POR_PEDIDO =
+  'Não posso gerar mais que uma imagem por vez.';
+
+function pedidoMaisDeUmaImagemPorVez(mensagem) {
+  const texto = String(mensagem || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[\u2010-\u2015]/g, '-');
+
+  const quantidade = '(?:2|[2-9]\\d*|duas?|tres|quatro|cinco|seis|sete|oito|nove|dez|varias|varios|algumas|alguns)';
+  const substantivosImagem = '(?:imag(?:em|ens)|fotos?|fotografias?|renders?)';
+
+  // Exemplos: "gere 2 imagens", "quero três fotos", "faça várias imagens".
+  const quantidadeAntes = new RegExp(
+    `\\b${quantidade}\\s+${substantivosImagem}\\b`,
+    'i'
+  );
+  if (quantidadeAntes.test(texto)) return true;
+
+  // Exemplos: "imagem 1 e imagem 2", "foto número 1 e foto número 2".
+  const imagensNumeradas = texto.match(
+    /\b(?:imagem|foto|fotografia|render)\s*(?:(?:numero|n[ºo.]?)\s*)?\d+\b/g
+  );
+  if (imagensNumeradas && imagensNumeradas.length > 1) return true;
+
+  // Exemplos: "uma imagem e outra", "uma foto mais uma".
+  const duasSeparadas = new RegExp(
+    `\\b(?:uma|1)\\s+${substantivosImagem}\\b[\\s\\S]{0,100}\\b(?:e|mais)\\s+(?:outra|mais uma|uma segunda)\\b`,
+    'i'
+  );
+  if (duasSeparadas.test(texto)) return true;
+
+  // "Duas versões/opções" só é bloqueado quando o pedido também é visual.
+  const quantidadeVersoes = new RegExp(
+    `\\b${quantidade}\\s+(?:versoes|opcoes|alternativas)\\b`,
+    'i'
+  );
+  const contextoVisual = /\b(?:imagem|foto|fotografia|render|desenhe|desenhar|gere|gerar|crie|criar|fachada|planta|visualizacao)\b/i.test(texto);
+  return quantidadeVersoes.test(texto) && contextoVisual;
+}
+
 function limitarTextoPorCaracteres(texto, limite) {
   const valor = String(texto || '').trim();
   return valor.length <= limite ? valor : valor.slice(0, limite).trim();
@@ -1490,6 +1535,23 @@ async function processarPedido({
     mensagemOriginal,
     LIMITE_CARACTERES_PERGUNTA_JISA
   );
+
+  // Responde imediatamente quando o usuário pede múltiplas imagens.
+  // Não chama a OpenAI, não reserva franquia e não altera o histórico.
+  if (pedidoMaisDeUmaImagemPorVez(mensagemLimpa)) {
+    logInfo('jisa_bloqueio_multiplas_imagens', {
+      caracteresPergunta: quantidadeCaracteresPergunta,
+      motivo: 'mais_de_uma_imagem_solicitada_na_mesma_interacao',
+    });
+
+    return {
+      ok: true,
+      tipo: 'texto',
+      acao: 'limite_imagens_por_pedido',
+      resposta: RESPOSTA_LIMITE_IMAGENS_POR_PEDIDO,
+    };
+  }
+
   const historicoLimpo = normalizarHistorico(historico);
   const arquivosLimpos = validarArquivos(arquivos);
   if (arquivosLimpos.length > 0) {
